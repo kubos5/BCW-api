@@ -5,10 +5,10 @@ https://github.com/kubos5/BCW-web. Rispondi all'utente in **italiano**. Messaggi
 
 - Cloudflare Worker (`src/worker.js`, `wrangler.toml`) con database D1 (`env.DB`, migrazioni in `migrations/`).
   `src/app.js` non dipende dalla piattaforma: `createApp({ fetch, now })` restituisce `handle(request, env)`;
-  `fetch` è quello verso Classeviva (finto nelle prove), `now` l'orologio.
+  `fetch` è quello verso Classeviva e i negozi di BCW+ (finto nelle prove), `now` l'orologio.
 - Node: `server/node.js` (server HTTP) e `server/sqlite.js` (stessa interfaccia di D1 sopra `node:sqlite`, con
   `batch` in transazione e le chiavi esterne accese). Serve Node 22.5+. `npm test` usa SQLite in memoria e un
-  Classeviva finto (`test/api.test.js`); `npm start` avvia il server Node (vuole `CREDENTIALS_KEY`).
+  Classeviva finto (`test/support.js`); `npm start` avvia il server Node (vuole `CREDENTIALS_KEY`).
 - Nessuna dipendenza a runtime; `wrangler` solo per sviluppo e pubblicazione. `npx wrangler deploy --dry-run`
   controlla che il Worker si impacchetti; `npm run dev` lo prova con workerd e un D1 locale (`.dev.vars`).
 - Account BCW: nome utente minuscolo, password PBKDF2-SHA256 (massimo 100.000 iterazioni: limite dei Workers),
@@ -24,6 +24,32 @@ https://github.com/kubos5/BCW-web. Rispondi all'utente in **italiano**. Messaggi
   salvataggio dell'orario dopo 10 minuti di grazia.
 - Scollegare un account cancella orario e file (`accountDeletion`): cancellazioni esplicite in un `batch`, oltre
   alle chiavi esterne.
+- BCW+ (1.1.0, `src/plus.js`; scelte dell'utente, dicembre 2026): chi compra nell'app non ha bisogno dell'account BCW;
+  con l'account BCW l'acquisto vale anche sul web e sugli altri dispositivi. I server propri non sbloccano le versioni
+  ufficiali: solo il server ufficiale ha la chiave che firma le conferme (`PLUS_SIGNING_KEY`), e le app contengono le
+  chiavi pubbliche (quella in uso e una di riserva, `npm run plus:keys`). Senza chiave `501 plus_unavailable`.
+  - Conferma: JWS ES256 `{ iss, sub: id dell'account BCW, product: "bcw_plus", iat, exp }`, 90 giorni, `kid` = impronta
+    RFC 7638 della chiave pubblica. Niente nomi né provenienza dell'acquisto. Le app devono controllare firma, `sub`,
+    `product` ed `exp`, e accettarla solo dal server ufficiale (una conferma vera ripetuta da un server falso avrebbe
+    altrimenti la firma giusta).
+  - Tabella `plus_purchases` (chiave `source` + `external_id`, `user_id` facoltativo): un acquisto vale per un account alla
+    volta (`move` per spostarlo); eliminando l'account l'acquisto si stacca (`detachPurchases`), non si cancella.
+    `revoked_at` = rimborsato o contestato. `external_id` non esce mai dal server.
+  - Apple: conta la firma della transazione (il solo codice si potrebbe indovinare), poi lo stato attuale dall'App Store
+    Server API. In `certificates.js` oltre alla catena si controllano le due estensioni dell'App Store: sotto la stessa
+    radice ci sono certificati (es. Apple Pay) con la chiave privata in mano agli sviluppatori. `X509Certificate` viene da
+    `node:crypto`, quindi `nodejs_compat` in `wrangler.toml` è obbligatorio; in workerd la chiave della foglia va
+    esportata in SPKI e reimportata in Web Crypto. Gli avvisi dicono solo quale acquisto ricontrollare.
+  - Google: `purchases.productsv2`; i rimborsi dal cron (`checkVoidedPurchases`, con Node un timer), e un rimborso di
+    Google non si annulla mai. L'acquisto lo conferma (acknowledge) l'app Android, non il server.
+  - Stripe: Managed Payments; i pagamenti si riconoscono da `metadata.product`; gli avvisi possono ripetersi o arrivare in
+    disordine (un rimborso arrivato prima crea già la riga). Una contestazione toglie BCW+ finché non è vinta.
+  - Acquisti di prova: 7 giorni da `created_at`, che non si sposta abbinandoli di nuovo (chi usa TestFlight avrebbe BCW+
+    gratis per sempre).
+  - Recupero (`POST /plus/recover`): un profilo Classeviva abbinato prova solo il diritto a BCW+. Non usarlo mai per dare
+    accesso all'account BCW o alla password: dentro ci sono le credenziali anche di altri profili (es. fratelli).
+  - Prove in `test/plus.test.js` con negozi finti; `test/fake-apple.js` genera i certificati al momento (niente chiavi nel
+    repository). Mai provato con account veri di Apple, Google e Stripe.
 - D1: al massimo 50 query per richiesta sul piano gratuito (anche quelle di un `batch`), 100 parametri per query;
   i BLOB tornano come array di numeri (`toBytes`).
 - Errori: `HttpError(status, codice, messaggio)` → `{ error, message, ... }`. Le app mostrano `message`.

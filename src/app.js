@@ -1,22 +1,22 @@
 // API di BCW: account BCW, account Classeviva abbinati, sincronizzazione di impostazioni,
-// orario e file, e proxy verso Classeviva per la versione web.
+// orario e file, BCW+ (`plus.js`) e proxy verso Classeviva per la versione web.
 //
 // Il codice non dipende dalla piattaforma: riceve una `Request` e l'ambiente (`env.DB` è un
 // database D1 o l'adattatore SQLite di `server/node.js`) e restituisce una `Response`.
 
 import {
-  HttpError, badRequest, corsHeaders, errorResponse, json, notFound, readBytes, readJSON, readText, unauthorized,
-  withHeaders,
+  HttpError, badRequest, corsHeaders, errorResponse, json, notFound, readBytes, readJSON, readText, withHeaders,
 } from './http.js';
+import { DEFAULT_ITERATIONS, hashPassword, open, seal, uuid, verifyPassword } from './crypto.js';
 import {
-  DEFAULT_ITERATIONS, hashPassword, newToken, open, seal, sha256Hex, uuid, verifyPassword,
-} from './crypto.js';
-import { classevivaLogin, isProxyPath, normalizeIdent, proxy, verifyClassevivaToken } from './classeviva.js';
+  attemptStatement, attemptsCount, authenticate, clientAddress, createSession, publicUser, tooManyAttempts,
+} from './auth.js';
+import { classevivaIdentity, classevivaLogin, isProxyPath, proxy } from './classeviva.js';
+import { detachPurchases, plusInfo, plusRoutes } from './plus.js';
+import { APPLE_ROOT_G3 } from './certificates.js';
 
-export const VERSION = '1.0.0';
+export const VERSION = '1.1.0';
 
-const DAY = 24 * 60 * 60 * 1000;
-const SESSION_DAYS = 180;
 const MAX_ACCOUNTS = 10;
 const SETTINGS_LIMIT = 128 * 1024;
 const TIMETABLE_LIMIT = 1024 * 1024;
@@ -64,70 +64,6 @@ const optionalText = (value, max = 200) => (typeof value === 'string' && value.t
 function clientName(request, body) {
   const value = optionalText(body?.client, 60) ?? optionalText(request.headers.get('X-BCW-Client'), 60);
   return value;
-}
-
-function clientAddress(request) {
-  return request.headers.get('CF-Connecting-IP') || request.headers.get('X-Real-IP') || 'local';
-}
-
-// MARK: - Limite dei tentativi
-
-async function attemptsCount(db, key, window, now) {
-  const row = await db.prepare('SELECT count, window_start FROM attempts WHERE key = ?').bind(key).first();
-  if (!row || now - row.window_start > window) return 0;
-  return row.count;
-}
-
-function attemptStatement(db, key, window, now) {
-  // Nuova finestra se quella salvata è scaduta, altrimenti un tentativo in più.
-  return db.prepare(`INSERT INTO attempts (key, count, window_start) VALUES (?1, 1, ?2)
-    ON CONFLICT(key) DO UPDATE SET
-      count = CASE WHEN ?2 - attempts.window_start > ?3 THEN 1 ELSE attempts.count + 1 END,
-      window_start = CASE WHEN ?2 - attempts.window_start > ?3 THEN ?2 ELSE attempts.window_start END`)
-    .bind(key, now, window);
-}
-
-const tooManyAttempts = () => new HttpError(429, 'too_many_attempts', 'Troppi tentativi: riprova tra qualche minuto.');
-
-// MARK: - Sessioni
-
-function publicUser(row) {
-  return { id: row.id, username: row.username, createdAt: row.created_at };
-}
-
-async function createSession(db, userID, client, now) {
-  const token = newToken();
-  await db.batch([
-    db.prepare('DELETE FROM sessions WHERE user_id = ? AND expires_at < ?').bind(userID, now),
-    db.prepare(`INSERT INTO sessions (token_hash, user_id, client, created_at, last_used_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?)`).bind(await sha256Hex(token), userID, client, now, now, now + SESSION_DAYS * DAY),
-  ]);
-  return token;
-}
-
-function bearer(request) {
-  const header = request.headers.get('Authorization') ?? '';
-  const m = /^Bearer\s+(\S+)$/i.exec(header);
-  return m ? m[1] : null;
-}
-
-/** Utente della sessione; la scadenza si sposta in avanti al massimo una volta al giorno. */
-async function authenticate(ctx) {
-  const token = bearer(ctx.request);
-  if (!token) throw unauthorized('Serve un accesso con un account BCW.');
-  const hash = await sha256Hex(token);
-  const row = await ctx.db.prepare(`SELECT s.token_hash, s.expires_at, s.last_used_at, u.id, u.username, u.created_at
-    FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`).bind(hash).first();
-  if (!row) throw unauthorized();
-  if (row.expires_at < ctx.now) {
-    await ctx.db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run();
-    throw unauthorized();
-  }
-  if (ctx.now - row.last_used_at > DAY) {
-    await ctx.db.prepare('UPDATE sessions SET last_used_at = ?, expires_at = ? WHERE token_hash = ?')
-      .bind(ctx.now, ctx.now + SESSION_DAYS * DAY, hash).run();
-  }
-  return { tokenHash: hash, user: publicUser(row) };
 }
 
 // MARK: - Account BCW
@@ -248,6 +184,7 @@ async function deleteUser(ctx) {
     db.prepare('DELETE FROM accounts WHERE user_id = ?').bind(user.id),
     db.prepare('DELETE FROM settings WHERE user_id = ?').bind(user.id),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+    detachPurchases(db, user.id),
     db.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
   ]);
   return json({ ok: true });
@@ -358,12 +295,6 @@ async function unlinkAccount(ctx) {
 }
 
 // MARK: - Lato Classeviva: account BCW a cui è abbinato un profilo
-
-async function classevivaIdentity(ctx) {
-  const ident = ctx.request.headers.get('X-Classeviva-Ident');
-  const token = ctx.request.headers.get('X-Classeviva-Token');
-  return verifyClassevivaToken(ctx.fetch, ident, token);
-}
 
 async function listLinks(ctx) {
   const ident = await classevivaIdentity(ctx);
@@ -588,6 +519,7 @@ function info(ctx) {
     version: VERSION,
     registration: registrationOpen(ctx.env),
     limits: limits(ctx.env),
+    plus: plusInfo(ctx.env),
   });
 }
 
@@ -614,13 +546,17 @@ const routes = [
   ['GET', /^\/classeviva\/links$/, listLinks],
   ['DELETE', /^\/classeviva\/links$/, removeAllLinks],
   ['DELETE', /^\/classeviva\/links\/(?<id>[\w-]+)$/, removeLink],
+  ...plusRoutes,
 ];
 
 /**
- * Crea il gestore delle richieste. `fetch` è quello usato verso Classeviva (sostituibile
- * nelle prove), `now` l'orologio.
+ * Crea il gestore delle richieste. `fetch` è quello usato verso Classeviva e i negozi di BCW+,
+ * `now` l'orologio, `appleRoot` l'impronta della radice dei certificati di Apple: si
+ * sostituiscono solo nelle prove.
  */
-export function createApp({ fetch: fetchImpl = (...args) => fetch(...args), now = () => Date.now() } = {}) {
+export function createApp({
+  fetch: fetchImpl = (...args) => fetch(...args), now = () => Date.now(), appleRoot = APPLE_ROOT_G3,
+} = {}) {
   return async function handle(request, env) {
     const cors = corsHeaders(request, env);
     const url = new URL(request.url);
@@ -639,7 +575,7 @@ export function createApp({ fetch: fetchImpl = (...args) => fetch(...args), now 
         if (!match) continue;
         if (request.method !== method && !(request.method === 'HEAD' && method === 'GET')) continue;
         if (!env.DB) throw new Error('Manca il database: collega un database D1 con il nome DB.');
-        const ctx = { request, env, db: env.DB, params: match.groups ?? {}, fetch: fetchImpl, now: now() };
+        const ctx = { request, env, db: env.DB, params: match.groups ?? {}, fetch: fetchImpl, now: now(), appleRoot };
         return withHeaders(await handler(ctx), marks);
       }
       const known = routes.some(([, pattern]) => pattern.test(pathname));

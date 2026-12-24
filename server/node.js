@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/app.js';
+import { checkVoidedPurchases } from '../src/plus.js';
 import { SQLiteD1 } from './sqlite.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -54,6 +55,12 @@ const server = createServer(async (req, res) => {
     res.end('{"error":"server_error"}');
   }
 });
+
+// Nel Worker lo fa il cron di wrangler.toml.
+const dailyTasks = () => checkVoidedPurchases({ env, now: Date.now(), fetch })
+  .catch((error) => console.error('Rimborsi di Google Play non controllati', error));
+dailyTasks();
+setInterval(dailyTasks, 24 * 60 * 60 * 1000).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(`BCW API su http://localhost:${PORT}`);

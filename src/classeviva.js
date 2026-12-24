@@ -90,6 +90,13 @@ export async function verifyClassevivaToken(fetchImpl, ident, token) {
   return normalizeIdent(ident);
 }
 
+/** Profilo di Classeviva confermato dalle intestazioni `X-Classeviva-Ident` e `X-Classeviva-Token`. */
+export async function classevivaIdentity(ctx) {
+  const ident = ctx.request.headers.get('X-Classeviva-Ident');
+  const token = ctx.request.headers.get('X-Classeviva-Token');
+  return verifyClassevivaToken(ctx.fetch, ident, token);
+}
+
 // MARK: - Proxy
 
 function upstreamURL(pathname) {
