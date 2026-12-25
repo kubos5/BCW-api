@@ -43,7 +43,10 @@ https://github.com/kubos5/BCW-web. Rispondi all'utente in **italiano**. Messaggi
   - Google: `purchases.productsv2`; i rimborsi dal cron (`checkVoidedPurchases`, con Node un timer), e un rimborso di
     Google non si annulla mai. L'acquisto lo conferma (acknowledge) l'app Android, non il server.
   - Stripe: Managed Payments; i pagamenti si riconoscono da `metadata.product`; gli avvisi possono ripetersi o arrivare in
-    disordine (un rimborso arrivato prima crea già la riga). Una contestazione toglie BCW+ finché non è vinta.
+    disordine: un rimborso o una contestazione arrivati prima creano già la riga (nella Sandbox succede con la carta
+    4000 0000 0000 0259), quella della contestazione senza proprietario perché il suo avviso non ha `metadata`; poi il
+    pagamento lo aggiunge. Una contestazione toglie BCW+ finché non è vinta. Nella `Idempotency-Key` c'è il numero di
+    pagamenti già fatti: con la stessa chiave Stripe ridà la pagina già completata e dopo un rimborso non si ricompra.
   - Acquisti di prova: 7 giorni da `created_at`, che non si sposta abbinandoli di nuovo (chi usa TestFlight avrebbe BCW+
     gratis per sempre).
   - Recupero (`POST /plus/recover`): un profilo Classeviva abbinato prova solo il diritto a BCW+. Non usarlo mai per dare

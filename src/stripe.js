@@ -25,8 +25,10 @@ const webURL = (env, result) => {
 /**
  * Apre una pagina di pagamento per l'account BCW e ne restituisce l'indirizzo. Per dieci minuti
  * la stessa richiesta riapre la stessa pagina, così due tocchi non diventano due pagamenti.
+ * `paid` è il numero di pagamenti già fatti dall'account: dopo un rimborso serve una pagina nuova,
+ * perché quella di prima risulta completata.
  */
-export async function createCheckout(ctx, userID) {
+export async function createCheckout(ctx, userID, paid) {
   const { env } = ctx;
   const start = Math.floor(ctx.now / 1000 / SESSION_WINDOW) * SESSION_WINDOW;
   const body = new URLSearchParams({
@@ -50,7 +52,7 @@ export async function createCheckout(ctx, userID) {
       Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
       'Content-Type': 'application/x-www-form-urlencoded',
       'Stripe-Version': API_VERSION,
-      'Idempotency-Key': `bcw-plus-${userID}-${start}`,
+      'Idempotency-Key': `bcw-plus-${userID}-${paid}-${start}`,
     },
     body: body.toString(),
   });

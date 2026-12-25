@@ -439,6 +439,52 @@ test('un rimborso arrivato prima del pagamento', async () => {
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM plus_purchases').first()).n, 1, 'i pagamenti di altro non si salvano');
 });
 
+test('ricomprare subito dopo un rimborso', async () => {
+  const { call, shops, stripe, pay, status } = plusSetup();
+  const token = await registered(call);
+  const { charge } = await pay(token);
+  await stripe('charge.refunded', charge);
+  await pay(token, 'pi_2');
+  const [first, second] = shops.checkouts.map(({ headers }) => headers.get('Idempotency-Key'));
+  assert.notEqual(second, first, 'con la stessa chiave Stripe riaprirebbe la pagina già pagata');
+  assert.equal((await status(token)).active, true);
+});
+
+test('una contestazione arrivata prima del pagamento', async () => {
+  // Come nella Sandbox di Stripe con la carta 4000 0000 0000 0259: la contestazione non ha `metadata`.
+  const dispute = { object: 'dispute', payment_intent: 'pi_1', status: 'needs_response', metadata: {} };
+  const { call, stripe, pay, status, db } = plusSetup();
+  const token = await registered(call);
+  const active = async () => (await status(token)).active;
+  await stripe('charge.dispute.created', dispute);
+  const { charge } = await pay(token);
+  const plus = await status(token);
+  assert.equal(plus.active, false);
+  assert.equal(plus.purchases.length, 1, 'il pagamento le dà il proprietario');
+  await stripe('charge.dispute.closed', { ...dispute, status: 'won' });
+  assert.equal(await active(), true);
+  await stripe('charge.refunded', charge);
+  assert.equal(await active(), false);
+
+  // Vinta o rimborsata prima ancora del pagamento.
+  await stripe('charge.dispute.created', { ...dispute, payment_intent: 'pi_2' });
+  await stripe('charge.refunded', { ...charge, payment_intent: 'pi_2' });
+  await pay(token, 'pi_2');
+  assert.equal(await active(), false, 'il rimborso resta');
+  await stripe('charge.dispute.created', { ...dispute, payment_intent: 'pi_3' });
+  await stripe('charge.dispute.closed', { ...dispute, payment_intent: 'pi_3', status: 'won' });
+  await pay(token, 'pi_3');
+  assert.equal(await active(), true);
+
+  // Un avviso di pagamento ripetuto non riporta l'acquisto a chi l'ha pagato.
+  const other = await registered(call, 'altro');
+  const { user } = (await call('GET', '/me', { token: other })).data;
+  await db.prepare('UPDATE plus_purchases SET user_id = ? WHERE external_id = ?').bind(user.id, 'pi_3').run();
+  await pay(token, 'pi_3');
+  assert.equal((await status(other)).active, true);
+  assert.equal(await active(), false);
+});
+
 test('recupero con un profilo Classeviva', async () => {
   const { call, pay, status } = plusSetup();
   const lost = await registered(call, 'perso');

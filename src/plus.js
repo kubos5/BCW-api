@@ -216,12 +216,13 @@ async function openCheckout(ctx) {
     throw new HttpError(409, 'already_purchased', 'Questo account BCW ha già BCW+.');
   }
   await countAttempt(ctx, user.id);
-  return json({ url: await createCheckout(ctx, user.id) }, 201);
+  const paid = rows.filter((row) => row.source === 'web').length;
+  return json({ url: await createCheckout(ctx, user.id, paid) }, 201);
 }
 
 /**
- * Avvisi di Stripe. Possono arrivare più volte e in disordine: un rimborso arrivato prima del
- * pagamento crea già la riga, e il pagamento non la riattiva.
+ * Avvisi di Stripe. Possono arrivare più volte e in disordine: un rimborso o una contestazione
+ * arrivati prima del pagamento creano già la riga, e il pagamento non la riattiva.
  */
 async function stripeWebhook(ctx) {
   requirePlus(ctx.env, 'web');
@@ -233,26 +234,29 @@ async function stripeWebhook(ctx) {
   const { db, now } = ctx;
   const { externalID, userID, at, test } = change;
   // L'account può essere stato eliminato durante il pagamento: l'acquisto resta senza proprietario.
-  const insert = (revokedAt, onConflict) => db.prepare(`INSERT INTO plus_purchases
+  const insert = (revokedAt, reason, onConflict) => db.prepare(`INSERT INTO plus_purchases
       (source, external_id, user_id, test, purchased_at, created_at, linked_at, checked_at, revoked_at, revoked_reason)
     VALUES ('web', ?1, (SELECT id FROM users WHERE id = ?2), ?3, ?4, ?5, ?5, ?5, ?6, ?7)
     ON CONFLICT(source, external_id) ${onConflict}`)
-    .bind(externalID, userID, test ? 1 : 0, at, now, revokedAt, revokedAt == null ? null : 'refund');
+    .bind(externalID, userID, test ? 1 : 0, at, now, revokedAt, reason);
   switch (change.change) {
     case 'paid':
-      await insert(null, 'DO NOTHING').run();
+      // Se la riga c'è già resta com'è: qui arriva solo il proprietario, che una contestazione non dice.
+      await insert(null, null, `DO UPDATE SET user_id = excluded.user_id, purchased_at = excluded.purchased_at,
+        linked_at = excluded.linked_at WHERE user_id IS NULL AND excluded.user_id IS NOT NULL`).run();
       break;
     case 'refunded':
       if (change.ours) {
-        await insert(at, `DO UPDATE SET revoked_at = excluded.revoked_at, revoked_reason = 'refund',
-          checked_at = excluded.checked_at`).run();
+        await insert(at, 'refund', `DO UPDATE SET revoked_at = excluded.revoked_at, revoked_reason = 'refund',
+          user_id = COALESCE(user_id, excluded.user_id), checked_at = excluded.checked_at`).run();
       } else {
         await markRevoked(ctx, { source: 'web', externalID, revokedAt: at, reason: 'refund' }).run();
       }
       break;
     case 'disputed':
-      await db.prepare(`UPDATE plus_purchases SET revoked_at = ?, revoked_reason = 'dispute', checked_at = ?
-        WHERE source = 'web' AND external_id = ? AND revoked_at IS NULL`).bind(at, now, externalID).run();
+      // Non dice di quale prodotto né di chi è il pagamento: se la riga non c'è si crea senza proprietario.
+      await insert(at, 'dispute', `DO UPDATE SET revoked_at = excluded.revoked_at, revoked_reason = 'dispute',
+        checked_at = excluded.checked_at WHERE revoked_at IS NULL`).run();
       break;
     case 'dispute_won':
       await db.prepare(`UPDATE plus_purchases SET revoked_at = NULL, revoked_reason = NULL, checked_at = ?
