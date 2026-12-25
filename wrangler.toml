@@ -2,6 +2,8 @@
 name = "bcw-api"
 main = "src/worker.js"
 compatibility_date = "2025-09-01"
+# Serve per controllare i certificati di Apple (X509Certificate).
+compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
 [[d1_databases]]
@@ -11,6 +13,10 @@ database_name = "bcw"
 database_id = "cb21eea4-8761-4fbc-a1a4-4a296f707443"
 migrations_dir = "migrations"
 
+# Una volta al giorno: rimborsi di BCW+ su Google Play (senza le chiavi di BCW+ non fa nulla).
+[triggers]
+crons = ["17 4 * * *"]
+
 [vars]
 # Siti che possono usare l'API dal browser, separati da virgole ("*" = tutti).
 ALLOWED_ORIGINS = "*"
@@ -19,6 +25,12 @@ ALLOW_REGISTRATION = "true"
 # Dimensione massima di un file dell'orario e spazio per account BCW, in MB.
 FILE_MAX_MB = "10"
 FILE_QUOTA_MB = "100"
+# BCW+ (facoltativo, vedi README, "BCW+"): valori non segreti.
+# APPLE_KEY_ID = ""
+# APPLE_ISSUER_ID = ""
+# STRIPE_PRICE_ID = ""
 
 # Il segreto CREDENTIALS_KEY (32 byte in base64) non va qui: impostalo con
 #   openssl rand -base64 32 | npx wrangler secret put CREDENTIALS_KEY
+# Lo stesso vale per i segreti di BCW+: PLUS_SIGNING_KEY, APPLE_PRIVATE_KEY,
+# GOOGLE_SERVICE_ACCOUNT, STRIPE_SECRET_KEY e STRIPE_WEBHOOK_SECRET.

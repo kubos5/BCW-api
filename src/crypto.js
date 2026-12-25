@@ -22,8 +22,9 @@ export function fromBase64(text) {
   return bytes;
 }
 
-const toBase64URL = (bytes) => toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const toHex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+export const toBase64URL = (bytes) => toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+export const fromBase64URL = (text) => fromBase64(text.replace(/-/g, '+').replace(/_/g, '/'));
+export const toHex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 
 export const randomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
 export const uuid = () => crypto.randomUUID().toUpperCase();
@@ -36,7 +37,7 @@ export async function sha256Hex(text) {
 }
 
 /** Confronto a tempo costante tra due stringhe della stessa lunghezza. */
-function equal(a, b) {
+export function equal(a, b) {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
