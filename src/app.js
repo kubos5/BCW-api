@@ -15,7 +15,7 @@ import { classevivaIdentity, classevivaLogin, isProxyPath, proxy } from './class
 import { detachPurchases, plusInfo, plusRoutes } from './plus.js';
 import { APPLE_ROOT_G3 } from './certificates.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 const MAX_ACCOUNTS = 10;
 const SETTINGS_LIMIT = 128 * 1024;

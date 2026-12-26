@@ -16,8 +16,21 @@ https://github.com/kubos5/BCW-web. Rispondi all'utente in **italiano**. Messaggi
 - Account Classeviva abbinati (`accounts`): il server verifica le credenziali accedendo a Classeviva e le salva
   cifrate con AES-GCM (`CREDENTIALS_KEY`, contesto `utente:ident`); `GET /accounts` le restituisce in chiaro alle
   app, che accedono a Classeviva da sé. Unico per `(user_id, ident)`.
-- Lato Classeviva (`/classeviva/links`): l'identità si prova con `X-Classeviva-Ident` + `X-Classeviva-Token`, che il
-  server verifica chiedendo `students/{id}/card` a Classeviva.
+- API di Classeviva (1.2.0, issue 1): prima quelle nuove (`src/site.js`: `rest/w1` e `AuthApi4.php`, documentate in
+  https://github.com/open-viva/endpoints), poi quelle vecchie (`rest/v1`) come riserva (`siteProfile` → `legacyLogin`).
+  Decidono le vecchie se il sito non risponde o dà una pagina, se c'è da scegliere il profilo (l'elenco delle API nuove
+  non è documentato), se il profilo non è chiaro o il codice d'errore è sconosciuto. `EWS-001` (password sbagliata) è
+  definitivo: riprovare conterebbe come un secondo tentativo. Ogni ripiego scrive il motivo nel registro del Worker
+  (`npx wrangler tail`), senza dati personali. Le app aspettano 25 s: `SITE_TIMEOUT` + `LEGACY_TIMEOUT` devono starci.
+  - Verificato a dicembre 2026 con credenziali e sessioni finte: `rest/w1` non ha `auth/login`; con lo User-Agent di un
+    browser il CDN può rispondere 403 a un server (visto con curl), con quello dell'app no, quindi si usa sempre
+    quello. Non provati con un account vero: accesso riuscito, `aLoginSam`, scheda e `whoami` con la sessione, e se
+    `rest/w1` accetta il token di `rest/v1`.
+  - L'`ident` deve restare quello completo ("S1234567X"): è la chiave degli abbinamenti e il contesto della cifratura.
+    L'accesso al sito dà solo tipo e numero, il resto viene dalla scheda o dal cookie `webidentity`.
+- Lato Classeviva (`/classeviva/links`, `classevivaIdentity`): l'identità si prova con `X-Classeviva-Ident` più
+  `X-Classeviva-Token` (`whoami` di `rest/w1`, poi la scheda di `rest/v1`) o `X-Classeviva-Session` (solo `whoami`). Della
+  sessione si inoltra solo `PHPSESSID`: gli altri cookie, come `webidentity`, li può scrivere chiunque.
 - Sincronizzazione: `settings` (per utente) e `timetables` (per account abbinato) con versione; `PUT` con
   `baseVersion`, `409 conflict` con il documento attuale. File dell'orario in `files` + `file_chunks` (pezzi da
   1 MB, una riga di D1 non supera 2 MB), quota per utente; i file non citati dall'orario si cancellano al
@@ -56,6 +69,7 @@ https://github.com/kubos5/BCW-web. Rispondi all'utente in **italiano**. Messaggi
 - D1: al massimo 50 query per richiesta sul piano gratuito (anche quelle di un `batch`), 100 parametri per query;
   i BLOB tornano come array di numeri (`toBytes`).
 - Errori: `HttpError(status, codice, messaggio)` → `{ error, message, ... }`. Le app mostrano `message`.
-- Il Worker fa anche da proxy per Classeviva come `proxy/cloudflare-worker.js` di BCW-web (`/v1`, `/archive/<aa>`,
-  `/ping`): tenere i due allineati.
+- Il Worker fa anche da proxy per Classeviva come `proxy/cloudflare-worker.js` di BCW-web (`/v1`, `/w1`, `/site-login`,
+  `/archive/<aa>`, `/ping`): tenere i due allineati. Qui `/w1` accetta anche POST e DELETE e segue i rimandi ai file
+  (`cdndoc.spaggiari.eu`), non quelli alla pagina di accesso; quello di BCW-web per ora solo GET.
 - README: niente trattini lunghi, niente grassetto/corsivo, tabelle solo se indispensabili.

@@ -42,10 +42,11 @@ Chi entra con un account Classeviva vede a quali account BCW è abbinato e può 
 - Account BCW: nome utente (da 3 a 32 caratteri tra lettere minuscole, cifre, punto, trattino e trattino basso) e password di almeno 8 caratteri. La password è salvata come hash PBKDF2-SHA256 con sale casuale. Dopo 10 tentativi sbagliati in 15 minuti l'accesso a quell'account si blocca per il resto della finestra.
 - Sessioni: l'app riceve un token casuale da inviare come `Authorization: Bearer <token>`. Il server ne salva solo l'hash SHA-256. Una sessione scade dopo 180 giorni senza uso; cambiando password si esce da tutti gli altri dispositivi.
 - Account Classeviva abbinati: abbinando un account il server accede a Classeviva per verificare le credenziali e ricavare profilo e nome. Nome utente e password di Classeviva sono cifrati con AES-256-GCM e la chiave segreta `CREDENTIALS_KEY`, legati all'account BCW e al profilo (copiati in un'altra riga non si decifrano più). Entrando con l'account BCW l'app riceve le credenziali e accede a Classeviva da sé, come con un account salvato sul dispositivo.
-- Lato Classeviva: con il token di una sessione Classeviva (intestazioni `X-Classeviva-Ident` e `X-Classeviva-Token`) il server chiede a Classeviva la scheda di quel profilo; se risponde, il profilo è confermato e si possono vedere e togliere i suoi abbinamenti. La password non serve.
+- API di Classeviva: il server usa quelle nuove del sito (`rest/w1` e l'accesso di `AuthApi4.php`), documentate in [open-viva/endpoints](https://github.com/open-viva/endpoints). Se non rispondono, o se bisogna scegliere tra più profili, usa quelle vecchie dell'app (`rest/v1`). Una password rifiutata dalle API nuove non viene riprovata con le vecchie.
+- Lato Classeviva: con una sessione di Classeviva (l'intestazione `X-Classeviva-Ident` insieme a `X-Classeviva-Token` o `X-Classeviva-Session`) il server chiede a Classeviva di chi è; se è di quel profilo, si possono vedere e togliere i suoi abbinamenti. La password non serve.
 - Sincronizzazione: impostazioni e orario sono documenti JSON con un numero di versione. L'app invia la versione da cui è partita; se nel frattempo un altro dispositivo ha salvato, il server risponde `409` con il documento attuale e l'app unisce le modifiche.
 - File dell'orario: divisi in pezzi da 1 MB (una riga di D1 non supera i 2 MB). Di base al massimo 10 MB per file e 100 MB per account BCW. I file che l'orario non cita più vengono cancellati quando l'orario viene salvato (non quelli caricati negli ultimi 10 minuti, che l'orario potrebbe non citare ancora).
-- Proxy: il Worker risponde anche come il proxy di BCW-web (`/v1/…`, `/archive/<aa>/…`, `/ping`), quindi la versione web può usarlo sia per l'account BCW sia per raggiungere Classeviva.
+- Proxy: il Worker risponde anche come il proxy di BCW-web (`/v1/…`, `/w1/…`, `/site-login`, `/archive/<aa>/…`, `/ping`), quindi la versione web può usarlo sia per l'account BCW sia per raggiungere Classeviva.
 
 Scollegando un account Classeviva (dall'account BCW o dal lato Classeviva) si cancellano anche il suo orario e i suoi file sul server. Eliminando l'account BCW si cancella tutto; resta solo l'eventuale acquisto di BCW+, senza più un proprietario, perché si possa abbinare a un altro account.
 
@@ -226,7 +227,12 @@ Le richieste segnate con (sessione) vogliono `Authorization: Bearer <token>`. Le
 
 ### Lato Classeviva
 
-Con le intestazioni `X-Classeviva-Ident` (es. `S1234567X`) e `X-Classeviva-Token` (il token di una sessione Classeviva di quel profilo):
+Con l'intestazione `X-Classeviva-Ident` (es. `S1234567X`) e una prova che si è entrati in Classeviva con quel profilo:
+
+- `X-Classeviva-Token`: il token delle API vecchie (`rest/v1`)
+- oppure `X-Classeviva-Session`: i cookie della sessione delle API nuove (`rest/w1`), come li restituisce `/site-login`. Conta solo `PHPSESSID`
+
+Le richieste:
 
 - `GET /classeviva/links` → `{ ident, links: [{ id, username, linkedAt }] }`: gli account BCW a cui è abbinato il profilo
 - `DELETE /classeviva/links/:id`: scollega il profilo da quell'account BCW
@@ -257,7 +263,7 @@ Le impostazioni sono massimo 128 KB. Le app sincronizzano solo le preferenze che
   - Google Play: `{ source: "google_play", purchaseToken }`
   - se è di un altro account BCW risponde `409 purchase_linked_elsewhere` con `username`; con `move: true` lo sposta
 - `POST /plus/checkout` (sessione) → `201 { url }`: la pagina di pagamento di Stripe
-- `POST /plus/recover` (sessione) `{ from? }`, con le intestazioni `X-Classeviva-Ident` e `X-Classeviva-Token`: sposta BCW+ dall'account BCW `from`, a cui è abbinato quel profilo, e risponde come `GET /plus`. Senza `from` risponde `409 needs_account_choice` con `accounts: [{ username }]`
+- `POST /plus/recover` (sessione) `{ from? }`, con le intestazioni del [lato Classeviva](#lato-classeviva): sposta BCW+ dall'account BCW `from`, a cui è abbinato quel profilo, e risponde come `GET /plus`. Senza `from` risponde `409 needs_account_choice` con `accounts: [{ username }]`
 - `POST /webhooks/stripe` e `POST /webhooks/apple`: avvisi dei negozi, accettati solo se firmati
 
 Codici d'errore: `plus_unavailable` (501), `store_unavailable` (502), `invalid_purchase` (422), `purchase_pending`, `purchase_refunded`, `purchase_linked_elsewhere`, `test_purchase_expired`, `already_purchased` e `needs_account_choice` (409), `plus_not_found` (404).
@@ -265,7 +271,9 @@ Codici d'errore: `plus_unavailable` (501), `store_unavailable` (502), `invalid_p
 ### Proxy per Classeviva
 
 - `GET /ping` → `{"ok":true}` con l'intestazione `X-BCW-Proxy`
-- `GET|POST /v1/<percorso>` → `https://web.spaggiari.eu/rest/v1/<percorso>`
+- `POST /site-login` `{ uid, pwd, ident? }` → `{ loggedIn, session }`: accesso alle API nuove. `session` sono i cookie da rimandare in `X-BCW-Session`; il server non li salva. Per un genitore con più figli serve `ident`, altrimenti `loggedIn` è `false`
+- `GET|POST|DELETE /w1/<percorso>` → `https://web.spaggiari.eu/rest/w1/<percorso>`, con `X-BCW-Session` (o `Z-Auth-Token`). La risposta riporta in `X-BCW-Session` i cookie aggiornati. Corpo massimo 10 MB
+- `GET|POST /v1/<percorso>` → `https://web.spaggiari.eu/rest/v1/<percorso>`, con `Z-Auth-Token`
 - `GET|POST /archive/<aa>/<percorso>` → `https://web<aa>.spaggiari.eu/rest/v1/<percorso>`
 
 ---
@@ -277,7 +285,8 @@ src/
 ├── worker.js       Punto d'ingresso del Cloudflare Worker
 ├── app.js          Instradamento e gestori: account, abbinamenti, sincronizzazione, file
 ├── auth.js         Sessioni e limite dei tentativi
-├── classeviva.js   Accesso e verifica dei token su Classeviva, proxy per il web
+├── classeviva.js   Verifica di credenziali e profili su Classeviva, proxy per il web
+├── site.js         API nuove di Classeviva: accesso al sito, cookie, profilo
 ├── plus.js         BCW+: conferma firmata, acquisti, pagamento, recupero, rimborsi
 ├── apple.js        App Store: transazioni, stato attuale, avvisi
 ├── certificates.js Catena dei certificati di Apple
