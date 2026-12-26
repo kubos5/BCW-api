@@ -84,7 +84,8 @@ function tooLarge(limit) {
 
 const ALLOWED_HEADERS = [
   'Authorization', 'Content-Type', 'If-Match', 'X-BCW-Client',
-  'X-Classeviva-Token', 'X-Classeviva-Ident', 'Z-Auth-Token', 'Z-Dev-Apikey',
+  'X-Classeviva-Ident', 'X-Classeviva-Token', 'X-Classeviva-Session',
+  'Z-Auth-Token', 'Z-Dev-Apikey', 'X-BCW-Session',
 ].join(', ');
 
 /**
@@ -101,7 +102,7 @@ export function corsHeaders(request, env) {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': ALLOWED_HEADERS,
-    'Access-Control-Expose-Headers': 'Content-Disposition, X-BCW-Proxy, X-BCW-API',
+    'Access-Control-Expose-Headers': 'Content-Disposition, X-BCW-Proxy, X-BCW-API, X-BCW-Session',
     'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
